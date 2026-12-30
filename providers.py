@@ -3,10 +3,13 @@
 All text calls use clean HTTP requests so no heavy extra SDKs are required.
 """
 
+import ast
 import base64
 import json
 import os
 import re
+import threading
+import time
 from typing import Any
 
 import requests
@@ -56,6 +59,29 @@ KEY_ENV_NAMES = {
 
 class ProviderError(RuntimeError):
     """Friendly, classified error from an AI provider."""
+
+
+# Serializes no-key Pollinations calls across all sessions on this server so
+# simultaneous visitors do not collide on the "1 request at a time" limit.
+_FREE_LOCK = threading.Lock()
+_FREE_NEXT_SEND_AT = 0.0
+
+
+def _parse_retry_seconds(headers, body: str) -> int | None:
+    ra = ""
+    try:
+        ra = headers.get("retry-after") or headers.get("Retry-After") or ""
+    except Exception:
+        ra = ""
+    if str(ra).strip().isdigit():
+        return int(str(ra).strip())
+    m = re.search(r"retry\s+after\s+(\d+)\s*s?", body or "", flags=re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r'"retry_?(?:after|After)"\s*:\s*(\d+)', body or "")
+    if m2:
+        return int(m2.group(1))
+    return None
 
 
 def get_api_key(provider: str, session_key: str | None = None) -> str:
@@ -156,24 +182,54 @@ def _post_json(url: str, headers: dict[str, str], payload: dict[str, Any], timeo
         raise ProviderError("AI service returned a non-JSON response. Please try again.") from e
 
 
-def _extract_json(raw: str) -> Any:
-    """Extract the first valid JSON object/array from model text."""
-    cleaned = raw.strip()
+def _extract_json(raw: str, _depth: int = 0) -> Any:
+    """Extract the first valid JSON object/array from model text (tolerant of common model quirks)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise ValueError("Empty response.")
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+
+    # strict=False allows literal newlines inside JSON strings (common small-model quirk)
     try:
-        return json.loads(cleaned)
+        obj = json.loads(cleaned, strict=False)
+        if isinstance(obj, str) and _depth < 2:
+            return _extract_json(obj, _depth + 1)
+        return obj
     except Exception:
         pass
-    decoder = json.JSONDecoder()
+
+    decoder = json.JSONDecoder(strict=False)
     for i, ch in enumerate(cleaned):
         if ch in "{[":
             try:
                 obj, _ = decoder.raw_decode(cleaned[i:])
+                if isinstance(obj, str) and _depth < 2:
+                    return _extract_json(obj, _depth + 1)
                 return obj
             except Exception:
                 continue
+
+    # Remove trailing commas like {"a": 1,} or [1, 2,] and retry
+    no_trailing = re.sub(r",\s*([}\]])", r"\1", cleaned)
+    if no_trailing != cleaned:
+        try:
+            return json.loads(no_trailing, strict=False)
+        except Exception:
+            pass
+
+    # Last resort: Python-literal style dicts with single quotes (safe literal-only eval)
+    start = min([p for p in (cleaned.find("{"), cleaned.find("[")) if p != -1], default=-1)
+    if start != -1:
+        sub = cleaned[start:]
+        sub = re.sub(r",\s*([}\]])", r"\1", sub)
+        try:
+            lit = ast.literal_eval(sub)
+            if isinstance(lit, (dict, list)):
+                return lit
+        except Exception:
+            pass
     raise ValueError("No valid JSON found in response.")
 
 
@@ -202,6 +258,157 @@ def _gemini_contents(messages: list[dict[str, str]]) -> tuple[str, list[dict[str
 
     contents = [{"role": t["role"], "parts": [{"text": t["content"]}]} for t in merged]
     return "\n\n".join(system_parts), contents
+
+
+def _complete_free_pollinations(msgs: list[dict[str, str]], model: str, temperature: float, json_mode: bool) -> str:
+    global _FREE_NEXT_SEND_AT
+
+    # Free no-key tier on Pollinations only serves "openai-fast" (anonymous tier).
+    # Ignore sidebar/function model names like "gemini-2.5-flash" or "default-free" which cause 404 here.
+    pol_model = "openai-fast"
+    url = "https://text.pollinations.ai/"
+    if json_mode:
+        url += "?json=true"
+    payload = {
+        "model": pol_model,
+        "messages": msgs,
+        "temperature": float(temperature if temperature is not None else 0.4),
+        "max_tokens": 4096 if json_mode else 2048,
+        "stream": False,
+    }
+
+    deadline = time.monotonic() + 240  # overall time budget per answer
+    server_retries = 0
+    rate_hits = 0
+    last_err = "The free no-key AI server is busy right now."
+
+    with _FREE_LOCK:
+        attempt = 0
+        while attempt < 10 and time.monotonic() < deadline:
+            # Wait out any cooldown gate inside the lock so nobody jumps the queue
+            gate_wait = _FREE_NEXT_SEND_AT - time.monotonic()
+            if gate_wait > 0:
+                if time.monotonic() + gate_wait >= deadline:
+                    break
+                time.sleep(min(gate_wait, 65))
+
+            attempt += 1
+            try:
+                r = requests.post(
+                    url,
+                    json=payload,
+                    headers={"Content-Type": "application/json"},
+                    timeout=110,
+                )
+            except requests.exceptions.Timeout:
+                last_err = "Free AI timed out"
+                server_retries += 1
+                if server_retries > 2 or time.monotonic() + 12 >= deadline:
+                    break
+                _FREE_NEXT_SEND_AT = max(_FREE_NEXT_SEND_AT, time.monotonic() + 12)
+                continue
+            except requests.exceptions.ConnectionError:
+                last_err = "Free AI connection error"
+                server_retries += 1
+                if server_retries > 2 or time.monotonic() + 10 >= deadline:
+                    break
+                _FREE_NEXT_SEND_AT = max(_FREE_NEXT_SEND_AT, time.monotonic() + 10)
+                continue
+
+            body_text = r.text or ""
+
+            if r.status_code == 200:
+                # Space subsequent generations (~45s per accepted request on free tier)
+                _FREE_NEXT_SEND_AT = time.monotonic() + 44
+                text = body_text.strip()
+                ctype = (r.headers.get("content-type") or "").lower()
+                if "application/json" in ctype or (text.startswith("{") and '"choices"' in text[:200]):
+                    try:
+                        parsed = r.json()
+                        if isinstance(parsed, dict):
+                            if "choices" in parsed and isinstance(parsed["choices"], list) and parsed["choices"]:
+                                ch = parsed["choices"][0]
+                                if isinstance(ch, dict):
+                                    msg_c = (ch.get("message") or {}).get("content") or ch.get("text")
+                                    if isinstance(msg_c, str) and msg_c.strip():
+                                        return msg_c.strip()
+                            unwrapped = False
+                            for key in ("content", "text", "response"):
+                                if key in parsed and isinstance(parsed[key], str) and len(parsed) <= 3:
+                                    text = parsed[key].strip()
+                                    unwrapped = True
+                                    break
+                            if not unwrapped:
+                                text = json.dumps(parsed, ensure_ascii=False)
+                        elif isinstance(parsed, str) and parsed.strip():
+                            text = parsed.strip()
+                    except Exception:
+                        pass
+                if not text:
+                    last_err = "Empty reply from free AI"
+                    if time.monotonic() + 12 >= deadline:
+                        break
+                    _FREE_NEXT_SEND_AT = max(_FREE_NEXT_SEND_AT, time.monotonic() + 12)
+                    continue
+                return text
+
+            # ---- Error responses ----
+            detail = body_text[:350]
+            try:
+                j = r.json()
+                err = j.get("error", j) if isinstance(j, dict) else {}
+                if isinstance(err, dict) and err.get("message"):
+                    detail = str(err["message"])
+            except Exception:
+                pass
+            low = (detail + " " + body_text[:300]).lower()
+            retry_after = _parse_retry_seconds(r.headers, body_text)
+
+            if r.status_code == 413:
+                raise ProviderError("MODEL: Notes too long for no-key mode. Trim notes to ~2 pages or use Gemini (free key).")
+
+            if r.status_code in (402, 429):
+                is_daily = (
+                    (retry_after is not None and retry_after >= 600)
+                    or "daily limit" in low
+                    or "daily quota" in low
+                    or "per day" in low
+                    or "perday" in low
+                )
+                if is_daily:
+                    raise ProviderError(
+                        "DAILY_LIMIT: Today's no-key free AI daily quota (~30 replies per day on this server's shared network) is used up. "
+                        "It resets automatically (around 5:30 AM IST). For higher limits right now, switch the sidebar AI Provider to Google Gemini or Groq with a free key."
+                    )
+                rate_hits += 1
+                wait_s = retry_after if (retry_after is not None and 0 < retry_after < 180) else 45
+                wait_s = max(8, min(int(wait_s) + 2, 60))
+                if rate_hits > 3 or time.monotonic() + wait_s >= deadline:
+                    raise ProviderError(
+                        "RATE_LIMIT: Free no-key AI is still cooling down from a recent request. Please wait about 45 seconds and click once. "
+                        "(The app auto-spaces requests, but the shared daily cap still applies.)"
+                    )
+                _FREE_NEXT_SEND_AT = max(_FREE_NEXT_SEND_AT, time.monotonic() + wait_s)
+                continue
+
+            if r.status_code in (500, 502, 503, 504):
+                # Classic API overload / busy capacity -> server asks to retry after ~10s
+                server_retries += 1
+                wait_s = retry_after if (retry_after is not None and 1 <= retry_after <= 90) else 11
+                wait_s = max(9, min(int(wait_s) + 2, 60))
+                last_err = f"Free AI server busy (HTTP {r.status_code})"
+                if server_retries > 7 or time.monotonic() + wait_s >= deadline:
+                    break
+                _FREE_NEXT_SEND_AT = max(_FREE_NEXT_SEND_AT, time.monotonic() + wait_s)
+                continue
+
+            clean_detail = detail.replace("\n", " ")[:200]
+            raise ProviderError(f"Free AI request error ({r.status_code}): {clean_detail}")
+
+    raise ProviderError(
+        "The free no-key AI servers are busy right now and didn't respond after several automatic retries. "
+        "Please wait ~30 seconds and click ONCE — or switch to Google Gemini / Groq in the sidebar with a free key for instant replies."
+    )
 
 
 def complete_chat(
@@ -242,44 +449,7 @@ def complete_chat(
             tail = keep - head
             longest["content"] = c[:head] + "\n...[middle trimmed to fit free limit]...\n" + (c[-tail:] if tail > 0 else "")
 
-        url = "https://text.pollinations.ai/"
-        if json_mode:
-            url += "?json=true"
-        data_or_text = None
-        try:
-            r = requests.post(
-                url,
-                json={"messages": msgs},
-                headers={"Content-Type": "application/json"},
-                timeout=150,
-            )
-        except requests.exceptions.Timeout as e:
-            raise ProviderError("The free no-key AI took too long to respond. Please click once more.") from e
-        except requests.exceptions.ConnectionError as e:
-            raise ProviderError("Could not reach the free AI server. Check your internet connection.") from e
-
-        if r.status_code >= 400:
-            detail = r.text[:350]
-            retry_after = r.headers.get("retry-after") or r.headers.get("Retry-After") or ""
-            if r.status_code in (402, 429):
-                wait_txt = f" Wait ~{retry_after} seconds and try again." if str(retry_after).isdigit() and int(retry_after) < 600 else " Wait ~45 seconds and try again."
-                if str(retry_after).isdigit() and int(retry_after) >= 600:
-                    raise ProviderError(
-                        "DAILY_LIMIT: The no-key free AI daily limit (~30 requests per network per day) is reached. "
-                        "You can switch the sidebar AI Provider to Groq or Google Gemini (free key, no card needed)."
-                    )
-                raise ProviderError(
-                    f"RATE_LIMIT: Free no-key AI needs a short pause between requests.{wait_txt} "
-                    "(Limit: 1 request at a time, ~30/day. Switch to Gemini/Groq free key in sidebar for higher limits.)"
-                )
-            if r.status_code == 413:
-                raise ProviderError("MODEL: Notes too long for no-key mode. Trim notes or use Gemini (free key).")
-            raise ProviderError(f"Free AI error ({r.status_code}): {detail}")
-
-        text = (r.text or "").strip()
-        if not text:
-            raise ProviderError("The free AI returned an empty reply. Please try again.")
-        return text
+        return _complete_free_pollinations(msgs, model, temperature, json_mode)
 
     if provider == "gemini":
         sys_text, contents = _gemini_contents(msgs)
@@ -343,12 +513,19 @@ def complete_json(
             return obj
         return {"items": obj}
     except ValueError:
-        retry_msgs = msgs_copy = [dict(m) for m in messages] + [
+        # For provider == "free", complete_chat's internal gate automatically waits out
+        # the ~45s spacing before this retry so the retry does not trigger a 402 rate limit.
+        retry_msgs = [dict(m) for m in messages] + [
             {"role": "assistant", "content": raw[:2000]},
-            {"role": "user", "content": "Your last reply was not valid JSON. Return ONLY the corrected, complete JSON object now."},
+            {"role": "user", "content": "Your last reply was not valid JSON. Return ONLY the corrected, complete, valid JSON object now. Use \\n for line breaks inside strings and escape double quotes."},
         ]
         raw2 = complete_chat(provider, api_key, model, retry_msgs, json_mode=True, temperature=0.2)
-        obj = _extract_json(raw2)
+        try:
+            obj = _extract_json(raw2)
+        except ValueError:
+            raise ProviderError(
+                "The AI's reply got cut off or wasn't in the expected format. Please click once more (or shorten very long notes)."
+            ) from None
         if isinstance(obj, dict):
             return obj
         raise ProviderError("AI returned an unexpected JSON structure. Please click Generate again.") from None

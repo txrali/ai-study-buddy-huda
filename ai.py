@@ -1,8 +1,64 @@
 """Online cloud AI study pack generator (works with Google Gemini, Groq, or OpenAI)."""
 
+import difflib
+import re
 from typing import Any
 
 from providers import complete_chat, complete_json, get_api_key
+
+
+def _match_quiz_answer(options: list[str], raw_answer: str) -> str | None:
+    """Match model's answer to one of the options safely — never guess blindly."""
+    ans = (raw_answer or "").strip()
+    if not options or not ans:
+        return None
+
+    # 1. Exact case-insensitive match
+    for o in options:
+        if o.lower() == ans.lower():
+            return o
+
+    # 2. Letter-style answer like "B", "B.", "Option B", "Option B: ..." where text matches
+    m_letter = (
+        re.match(r"^\s*(?:option|opt)\s*[:#]?\s*([A-Da-d])(?:\s*[\.\)\:\-]\s*|\s+|$)(.*)$", ans, flags=re.IGNORECASE)
+        or re.match(r"^\s*([A-Da-d])(?:\s*[\.\)\:\-]\s*|$)(.*)$", ans, flags=re.IGNORECASE)
+    )
+    if m_letter:
+        idx = ord(m_letter.group(1).upper()) - ord("A")
+        if 0 <= idx < len(options):
+            rest = (m_letter.group(2) or "").strip()
+            if not rest or len(rest) < 2 or rest.lower() in options[idx].lower() or options[idx].lower() in rest.lower():
+                return options[idx]
+
+    # 3. Numeric "1".."4"
+    if ans in ("1", "2", "3", "4"):
+        idx = int(ans) - 1
+        if 0 <= idx < len(options):
+            return options[idx]
+
+    # 4. Strip leading label like "Option A: ..." or "B. ..." from answer text
+    stripped = re.sub(r"^(?:option\s*[A-Da-d]|[A-Da-d])\s*[\.\)\:]\s*", "", ans, flags=re.IGNORECASE).strip()
+    if stripped and stripped.lower() != ans.lower():
+        for o in options:
+            if o.lower() == stripped.lower():
+                return o
+
+    # 5. Unambiguous substring containment (only if exactly one option matches)
+    norm = re.sub(r"\s+", " ", ans.lower()).strip(" .\"'")
+    if len(norm) >= 4:
+        cont = [o for o in options if norm in o.lower() or (len(o.strip()) >= 4 and o.strip().lower() in norm)]
+        if len(cont) == 1:
+            return cont[0]
+
+    # 6. High-confidence fuzzy match only (never fall back to options[0])
+    close = difflib.get_close_matches(ans, options, n=1, cutoff=0.82)
+    if close:
+        return close[0]
+    if stripped:
+        close2 = difflib.get_close_matches(stripped, options, n=1, cutoff=0.82)
+        if close2:
+            return close2[0]
+    return None
 
 STUDY_PACK_JSON_SHAPE = """
 {
@@ -42,13 +98,20 @@ def generate_study_pack(
 
     compact_note = ""
     notes_text = text[:12000]
+    eff_q = num_questions
+    eff_c = num_cards
     if provider == "free":
         notes_text = text[:7500]
+        eff_q = min(max(3, int(num_questions)), 5)
+        eff_c = min(max(3, int(num_cards)), 6)
         compact_note = (
-            "\nIMPORTANT LENGTH RULE: Keep the entire JSON under 1100 tokens. "
-            "Overview max 40 words, 4 key_points of max 15 words each, 3 terms, "
-            "each quiz explanation under 12 words, each flashcard back under 20 words.\n"
+            "\nIMPORTANT LENGTH RULE: Keep the entire JSON compact so nothing gets cut off. "
+            "Overview max 45 words, EXACTLY 4 key_points of max 18 words each, EXACTLY 3 terms, "
+            "each quiz explanation under 14 words, each flashcard back under 22 words.\n"
         )
+
+    kp_rule = "EXACTLY 4 short, important bullet points." if provider == "free" else "4-6 short, important bullet points."
+    term_rule = "EXACTLY 3 important terms with simple definitions." if provider == "free" else "3-4 important terms with simple definitions."
 
     prompt = f"""You are an expert study tutor. Create a complete study pack from the notes below.
 
@@ -56,13 +119,14 @@ Difficulty level: {difficulty}
 {compact_note}
 Requirements:
 - "overview": 2-3 clear sentences explaining the main idea.
-- "key_points": 4-6 short, important bullet points.
-- "terms": 3-4 important terms with simple definitions.
-- "quiz": EXACTLY {num_questions} multiple-choice questions. Each has EXACTLY 4 plausible options.
-  "answer" MUST match ONE of the strings inside "options" character-for-character.
+- "key_points": {kp_rule}
+- "terms": {term_rule}
+- "quiz": EXACTLY {eff_q} multiple-choice questions. Each has EXACTLY 4 plausible options.
+  Make sure you KNOW which option is factually correct according to the notes.
+  "answer" MUST be copied VERBATIM (exact characters) from one of the strings inside "options" (never write just "A" or "Option B").
   Vary which position (1st, 2nd, 3rd, 4th) is correct.
   Include a short "explanation".
-- "flashcards": EXACTLY {num_cards} flashcards. "front" = clear question or term; "back" = concise accurate answer.
+- "flashcards": EXACTLY {eff_c} flashcards. "front" = clear question or term; "back" = concise accurate answer.
 - Base everything ONLY on the notes below. Do not invent outside facts.
 
 Return JSON in EXACTLY this structure:
@@ -84,13 +148,12 @@ NOTES:
     for q in data.get("quiz", []) if isinstance(data.get("quiz"), list) else []:
         if not isinstance(q, dict):
             continue
-        options = [str(o).strip() for o in q.get("options", []) if str(o).strip()]
+        raw_opts = [str(o).strip() for o in q.get("options", []) if str(o).strip()]
+        options = list(dict.fromkeys(raw_opts))  # dedupe while preserving order
         answer = str(q.get("answer", "")).strip()
-        # Fix slight whitespace/case mismatches so answer always matches an option
-        matched = next((o for o in options if o.lower() == answer.lower()), answer if answer in options else None)
-        if matched is None and len(options) == 4 and options:
-            matched = options[0]
-        if q.get("question") and len(options) >= 2 and matched:
+        matched = _match_quiz_answer(options, answer)
+        # If answer truly cannot be matched to an option, skip that item — never mark a random wrong option
+        if q.get("question") and len(options) >= 3 and matched:
             quiz.append(
                 {
                     "question": str(q["question"]).strip(),
@@ -138,13 +201,18 @@ def ask_question(
         {
             "role": "system",
             "content": (
-                "You are a helpful tutor. Answer the student's questions using ONLY the provided notes. "
-                "If the notes do not cover the answer, say so clearly and politely. Be clear and concise."
+                "You are a warm, knowledgeable AI study tutor for students. "
+                "If study notes are provided and relevant to the question, use them as your main reference and explain clearly. "
+                "If the student's question goes beyond the notes, or is unrelated to the notes, STILL answer it helpfully and accurately "
+                "using your general knowledge (you may briefly mention it is extra information beyond the notes). "
+                "Never refuse to answer a normal study question just because it is not in the notes. "
+                "Use simple, clear language with short paragraphs or bullet points."
             ),
         },
-        {"role": "user", "content": f"STUDY NOTES:\n{notes[:7000 if provider == 'free' else 12000]}"},
-        {"role": "assistant", "content": "I have read the notes. Ask me anything about them!"},
     ]
+    if notes and notes.strip():
+        messages.append({"role": "user", "content": f"STUDY NOTES:\n{notes[:7000 if provider == 'free' else 12000]}"})
+        messages.append({"role": "assistant", "content": "I have read the notes and am ready to help with them or any study question!"})
     recent = history[-4 if provider == "free" else -8:]
     while recent and recent[0].get("role") != "user":
         recent = recent[1:]

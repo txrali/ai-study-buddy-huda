@@ -10,12 +10,12 @@ A beginner-friendly **Streamlit** study app with a **Modern Dark Glass** interfa
   - **Doubt check at the end:** the tutor asks a check question and invites doubts, checks your answer, and keeps helping until you're clear.
 - **❓ Quiz** — interactive multiple-choice quiz with instant feedback and score tracking.
 - **🃏 3D Flashcards** — pure-CSS 3D flip cards (no page reload).
-- **💬 Ask AI** — chat with your notes.
+- **💬 Ask AI** — chat with your notes or ask any general study question (notes optional).
 
 ## Supported AI Providers (all online / cloud)
 | Provider | Cost / Sign-up | What you get |
 |---|---|---|
-| **Free Instant AI** (default) | **FREE — NO API key, NO sign-up, NO age gate** | Summaries, quizzes, flashcards, class tutor, doubts. Fair-use limits: 1 request at a time (~45s pause between clicks), ~30 AI replies/day per network. |
+| **Free Instant AI** (default) | **FREE — NO API key, NO sign-up, NO age gate** | Summaries, quizzes, flashcards, class tutor, doubts. Built-in auto-spacing & auto-retry for busy servers. Shared fair-use quota: ~30 AI replies/day per server network (resets 00:00 UTC / 5:30 AM IST), 5 quiz Qs / 6 cards per pack. |
 | **Google Gemini** | **FREE tier key** (no card; Google requires 18+ — under 18? Ask a parent/teacher to generate a key from their account) | Higher rate/daily limits + microphone clip transcription |
 | **Groq** | **FREE tier key** (18+ terms) | Super-fast Llama models + **free Whisper** microphone transcription |
 | **OpenAI** (optional) | Paid | Kept available if you ever add billing credits |

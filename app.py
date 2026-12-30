@@ -1081,9 +1081,9 @@ with st.sidebar:
     if provider == "free":
         st.success("✅ Ready right now — no key, no sign-up, no age check!")
         st.caption(
-            "ℹ️ Fair-use limits of the public free AI: **1 request at a time** (wait ~45s between clicks) "
-            "and **~30 AI replies per day** on your internet connection. "
-            "Want higher limits? Switch to **Groq** or **Google Gemini** above (free key with a parent/teacher Google account if under 18)."
+            "ℹ️ **Auto-pilot free AI:** the app automatically spaces and retries requests when the free server is busy — "
+            "so please click **once** and allow ~20–90 seconds. Public free AI allows **~30 replies/day** on this server's shared network "
+            "(resets ~5:30 AM IST). Need higher limits? Switch to **Groq** or **Google Gemini** above with a free key."
         )
         model = DEFAULT_MODELS["free"]
         st.caption("🧠 Model: Free Auto Model (cloud)")
@@ -1248,7 +1248,12 @@ if generate:
     elif not api_key:
         st.error(f"Please paste your {PROVIDER_LABELS[provider]} API key in the sidebar first (it's free to get!).")
     else:
-        with st.spinner(f"Generating your study pack with {model}..."):
+        spin_msg = (
+            "Generating your study pack (auto-retrying if the free AI server is busy — please wait, do not double-click)..."
+            if provider == "free"
+            else f"Generating your study pack with {model}..."
+        )
+        with st.spinner(spin_msg):
             try:
                 pack = generate_study_pack(
                     notes,
@@ -1277,7 +1282,7 @@ tab_summary, tab_tutor, tab_quiz, tab_cards, tab_chat = st.tabs(
 # --- Summary ---
 with tab_summary:
     if not summary:
-        render_empty("📝", "Your summary will appear here", "Add your API key and notes above, then click Generate study pack.")
+        render_empty("📝", "Your summary will appear here", "Paste or upload your notes above, then click Generate study pack.")
     else:
         if summary.get("overview"):
             st.markdown(
@@ -1374,7 +1379,12 @@ with tab_tutor:
         elif not api_key:
             st.error("Please paste your free API key in the sidebar first.")
         else:
-            with st.spinner(f"Explaining '{topic_val}' for {grade}..."):
+            exp_spin = (
+                f"Explaining '{topic_val}' for {grade} (auto-retrying if free AI is busy — please wait)..."
+                if provider == "free"
+                else f"Explaining '{topic_val}' for {grade}..."
+            )
+            with st.spinner(exp_spin):
                 try:
                     pack_new = get_tutor_explanation(
                         topic=topic_val,
@@ -1405,7 +1415,7 @@ with tab_tutor:
         last_q = d_hist[-1]["content"] if d_hist and d_hist[-1]["role"] == "user" else ""
         pack_for_doubt = st.session_state.get("tutor_pack")
         if last_q and pack_for_doubt:
-            with st.spinner("Tutor is answering your doubt..."):
+            with st.spinner("Tutor is answering your doubt..." if provider != "free" else "Tutor is answering (auto-retrying if free AI is busy — please wait)..."):
                 try:
                     reply = answer_doubt(
                         topic=pack_for_doubt["topic"],
@@ -1580,7 +1590,7 @@ with tab_cards:
 # --- Ask AI ---
 with tab_chat:
     st.markdown('<div class="sec-title">💬 Ask your AI tutor</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sec-sub">Online AI tutor — answers using only the notes above.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sec-sub">Online AI tutor — answers questions about your notes AND any general study question (notes optional).</div>', unsafe_allow_html=True)
     if not api_key:
         render_empty("🔑", "API key needed", "Add your API key in the sidebar to chat with your AI tutor.")
     else:
@@ -1592,33 +1602,30 @@ with tab_chat:
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
 
-        question = st.chat_input("Ask anything about your notes...")
+        question = st.chat_input("Ask any study question (about your notes or any topic)...")
         if question:
             notes = st.session_state.get("notes_input", "")
-            if not notes.strip():
-                st.warning("Paste or upload some notes first.")
-            else:
-                history.append({"role": "user", "content": question})
-                with st.chat_message("user"):
-                    st.markdown(question)
-                with st.chat_message("assistant"):
-                    with st.spinner("Thinking..."):
-                        try:
-                            answer = ask_question(
-                                notes,
-                                question,
-                                history[:-1],
-                                api_key=api_key,
-                                model=model,
-                                provider=provider,
-                            )
-                            st.markdown(answer)
-                            history.append({"role": "assistant", "content": answer})
-                            csid = "chat_" + hashlib.md5((str(len(history)) + answer).encode()).hexdigest()[:14]
-                            st.session_state["chat_auto_speech"] = (csid, answer)
-                        except Exception as e:
-                            show_ai_error(str(e))
-                            history.pop()
+            history.append({"role": "user", "content": question})
+            with st.chat_message("user"):
+                st.markdown(question)
+            with st.chat_message("assistant"):
+                with st.spinner("Thinking..." if provider != "free" else "Thinking (free AI may take 15–60s if busy — please wait)..."):
+                    try:
+                        answer = ask_question(
+                            notes,
+                            question,
+                            history[:-1],
+                            api_key=api_key,
+                            model=model,
+                            provider=provider,
+                        )
+                        st.markdown(answer)
+                        history.append({"role": "assistant", "content": answer})
+                        csid = "chat_" + hashlib.md5((str(len(history)) + answer).encode()).hexdigest()[:14]
+                        st.session_state["chat_auto_speech"] = (csid, answer)
+                    except Exception as e:
+                        show_ai_error(str(e))
+                        history.pop()
 
 # Footer credit
 st.markdown(
