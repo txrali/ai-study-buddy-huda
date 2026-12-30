@@ -7,7 +7,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from ai import ask_question, generate_study_pack, make_neat_notes, solve_question_text
-from hero_avatars import AVATAR_CSS, hero_stage_card_html, render_hero_stage, render_voice_preview
+from hero_avatars import AVATAR_CSS, hero_stage_card_html, hero_svg, render_hero_stage, render_voice_preview
 from heroes import HERO_ORDER, HEROES, get_hero, hero_key_from_label
 from ocr_reader import get_photo_ocr_text
 from providers import (
@@ -1022,6 +1022,61 @@ def _set_hero_key(k: str) -> None:
     st.session_state["hero_select_label"] = HEROES.get(k, HEROES["normal"])["label"]
 
 
+def _pick_hero_dialog_cb(k: str) -> None:
+    """Runs in callback phase (before widgets instantiate) so updating selectbox key is always safe."""
+    _set_hero_key(k)
+    st.session_state["_close_hero_picker"] = True
+
+
+@st.dialog("🦸 Choose Your Character Teacher", width="large")
+def _render_hero_picker_dialog() -> None:
+    if st.session_state.pop("_close_hero_picker", False):
+        st.rerun()  # Full app rerun closes the modal and refreshes sidebar + banner + tools
+
+    cur_key = hero_key_from_label(st.session_state.get("hero_select_label", HEROES["normal"]["label"]))
+    st.caption(
+        "Pick a hero for their own **teaching style**, **voice tone**, **catchphrases** and **animated character**. "
+        "Applies everywhere: Class Tutor, Doubts, Ask AI & Photo tools."
+    )
+
+    for row_start in range(0, len(HERO_ORDER), 2):
+        cols = st.columns(2)
+        for col, hk in zip(cols, HERO_ORDER[row_start:row_start + 2]):
+            h = HEROES[hk]
+            c = h["colors"]
+            vc = h["voice"]
+            with col:
+                mood_cls = f"hm-{h['mood']}"
+                card_html = (
+                    f'<div style="background:linear-gradient(135deg,{c["bg1"]},{c["bg2"]});'
+                    f'border:1px solid {c["c1"]}66;border-radius:16px;padding:12px 14px;display:flex;gap:12px;'
+                    f'align-items:center;margin-bottom:4px;box-shadow:0 6px 18px rgba(0,0,0,0.28);">'
+                    f'<div class="{mood_cls}" style="width:76px;height:78px;flex-shrink:0;'
+                    f'border-radius:14px;background:radial-gradient(circle at 50% 45%, {c["glow"]}, transparent 75%);">'
+                    f'{hero_svg(hk)}</div>'
+                    f'<div style="min-width:0;">'
+                    f'<div style="font-weight:800;font-size:1.08rem;color:#fff;">{h["emoji"]} {html.escape(h["name"])}</div>'
+                    f'<div style="font-size:0.7rem;font-weight:700;color:{c["c1"]};margin-top:1px;">{html.escape(h["mood_label"])}</div>'
+                    f'<div style="font-size:0.78rem;color:#CBD5E1;margin-top:2px;">{html.escape(h["title"])}</div>'
+                    f'</div></div>'
+                )
+                st.markdown(card_html, unsafe_allow_html=True)
+                st.caption(h["style_desc"])
+                st.caption(f"🎙️ Voice: pitch {vc['pitch']:.2f} • speed {vc['rate']:.2f}x")
+                if hk == cur_key:
+                    st.button("✅ Currently Teaching You", key=f"dlg_hero_cur_{hk}", disabled=True, use_container_width=True)
+                else:
+                    btn_lbl = "Choose Normal Teacher" if hk == "normal" else f"Choose {h['name']}"
+                    st.button(
+                        btn_lbl,
+                        key=f"dlg_choose_{hk}",
+                        type="primary",
+                        use_container_width=True,
+                        on_click=_pick_hero_dialog_cb,
+                        args=(hk,),
+                    )
+
+
 def _use_neat_as_notes(text: str) -> None:
     st.session_state["notes_input"] = text
     st.session_state.pop("last_uploaded_content", None)
@@ -1211,6 +1266,8 @@ with st.sidebar:
 
     st.divider()
     st.markdown("### 🦸 Hero Teacher Mode")
+    if st.button("🦸 Choose Character", key="btn_open_hero_picker_sidebar", use_container_width=True):
+        _render_hero_picker_dialog()
     hero_choice_label = st.selectbox(
         "Choose who teaches you",
         [HEROES[k]["label"] for k in HERO_ORDER],
@@ -1258,7 +1315,22 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# Prominent Choose Character button + instant voice preview (works great on phones & desktop)
+cc_cols = st.columns([3, 2])
+with cc_cols[0]:
+    if st.button(
+        "🦸 Choose Character",
+        key="btn_open_hero_picker_main",
+        type="primary",
+        use_container_width=True,
+        help="Open the character gallery and pick your Hero teacher",
+    ):
+        _render_hero_picker_dialog()
+with cc_cols[1]:
+    render_voice_preview(hero_key, rate=speech_rate, label=f"🎙️ Hear {cur_hero['name']}")
+
 # Quick Hero Switcher (no need to open the sidebar on phones)
+st.caption("Quick-pick a teacher below, or tap **🦸 Choose Character** above to see their full profile & teaching style:")
 hq_cols = st.columns(7)
 for _col, _hk in zip(hq_cols, HERO_ORDER):
     _hh = HEROES[_hk]

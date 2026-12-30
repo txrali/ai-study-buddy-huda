@@ -3,7 +3,7 @@
 A beginner-friendly **Streamlit** study app with a **Modern Dark Glass** interface that turns your notes into summaries, quizzes, 3D flip flashcards, and a **class-wise voice tutor** — using **free online AI** (no paid OpenAI billing required).
 
 ## Features
-- **🦸 Hero Teacher Mode (6 distinct teaching styles + Normal Teacher)** — pick Hulk, Iron Man, Thor, Captain America, Spider-Man, Doctor Strange, or Normal Teacher from the sidebar or the quick-switcher buttons:
+- **🦸 Hero Teacher Mode (6 distinct teaching styles + Normal Teacher)** — tap the big **🦸 Choose Character** button (main screen or sidebar) to open a visual character gallery with animated avatars, teaching styles, and voice tones, or use the quick-switcher buttons / sidebar dropdown: Hulk, Iron Man, Thor, Captain America, Spider-Man, Doctor Strange, or Normal Teacher.
   - **Hulk (Angry Rage):** short punchy sentences, angry at the problem (never at you!), power-chant memory hooks, deep/loud/fast voice, rage-shake + green/red flames.
   - **Iron Man (Genius Tech):** witty JARVIS quips, tech/rocket/gadget analogies, Stark shortcuts, confident voice, pulsing arc reactor + hologram HUD rings.
   - **Thor (God of Thunder):** booming epic warrior speech, storm/battle analogies, deep slow voice, lightning bolts.
