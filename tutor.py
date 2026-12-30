@@ -7,6 +7,7 @@ Voice narration (read aloud) is handled in the browser for free.
 import json
 from typing import Any
 
+from heroes import hero_prompt_addition
 from providers import complete_chat, complete_json, get_api_key
 
 TUTOR_SYSTEM_PROMPT = (
@@ -32,6 +33,7 @@ def get_tutor_explanation(
     api_key: str | None = None,
     model: str = "gemini-2.5-flash",
     provider: str = "gemini",
+    hero_key: str = "normal",
 ) -> dict[str, Any]:
     """Explain a topic specifically for the given class/grade using online AI."""
     key = get_api_key(provider, api_key)
@@ -71,7 +73,7 @@ Also make:
 """
 
     messages = [
-        {"role": "system", "content": TUTOR_SYSTEM_PROMPT},
+        {"role": "system", "content": TUTOR_SYSTEM_PROMPT + hero_prompt_addition(hero_key, grade) + "\nAlways return valid JSON with all required fields even while roleplaying."},
         {"role": "user", "content": prompt},
     ]
     try:
@@ -92,6 +94,7 @@ Also make:
         "check_question": str(data.get("check_question", "")).strip(),
         "grade": grade,
         "topic": topic,
+        "hero_key": hero_key,
     }
 
 
@@ -104,6 +107,7 @@ def answer_doubt(
     api_key: str | None = None,
     model: str = "gemini-2.5-flash",
     provider: str = "gemini",
+    hero_key: str = "normal",
 ) -> str:
     """Answer a student's typed or spoken doubt at their class level."""
     key = get_api_key(provider, api_key)
@@ -122,6 +126,7 @@ def answer_doubt(
                 "whether they got it right (or partially right), explain why gently, and encourage them. "
                 "Then end your reply by inviting more doubts with a short friendly question like "
                 "'Does that clear it up, or do you have another doubt?' Keep answers focused (" + word_cap + ")."
+                + hero_prompt_addition(hero_key, grade)
             ),
         },
         {

@@ -6,7 +6,10 @@ import re
 import streamlit as st
 import streamlit.components.v1 as components
 
-from ai import ask_question, generate_study_pack
+from ai import ask_question, generate_study_pack, make_neat_notes, solve_question_text
+from hero_avatars import AVATAR_CSS, hero_stage_card_html, render_hero_stage, render_voice_preview
+from heroes import HERO_ORDER, HEROES, get_hero, hero_key_from_label
+from ocr_reader import get_photo_ocr_text
 from providers import (
     DEFAULT_MODELS,
     MODEL_OPTIONS,
@@ -532,7 +535,7 @@ section[data-testid="stSidebar"] a {
 }
 </style>
 """
-st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+st.markdown(CUSTOM_CSS + f"<style>{AVATAR_CSS}</style>", unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
@@ -574,7 +577,7 @@ def _clean_for_speech(text: str) -> str:
     return t[:14000]
 
 
-def render_voice_player(text: str, unique_id: str, rate: float = 1.0, compact: bool = False, label: str = "🔊 Read aloud") -> None:
+def render_voice_player(text: str, unique_id: str, rate: float = 1.0, compact: bool = False, label: str = "🔊 Read aloud", pitch: float = 1.0, volume: float = 1.0) -> None:
     """100% free browser voice narration (uses your device's built-in speech voices)."""
     speech_text = _clean_for_speech(text)
     js_text = json.dumps(speech_text)
@@ -619,6 +622,8 @@ def render_voice_player(text: str, unique_id: str, rate: float = 1.0, compact: b
 <script>
   const TEXT = {js_text};
   const RATE = {float(rate)};
+  const PITCH = {float(pitch)};
+  const VOLUME = {float(volume)};
   const playBtn = document.getElementById('playBtn');
   const stopBtn = document.getElementById('stopBtn');
   const voiceSel = document.getElementById('voiceSel');
@@ -687,6 +692,8 @@ def render_voice_player(text: str, unique_id: str, rate: float = 1.0, compact: b
       const u = new Utterance(c);
       if (v) {{ u.voice = v; u.lang = v.lang; }}
       u.rate = RATE;
+      u.pitch = PITCH;
+      u.volume = VOLUME;
       u.onstart = function() {{ statusEl.textContent = '🔊 Speaking... (' + (i + 1) + '/' + chunks.length + ')'; }};
       if (i === chunks.length - 1) {{
         u.onend = function() {{ statusEl.textContent = '✓ Finished'; }};
@@ -1011,6 +1018,45 @@ def _start_topic_explain(topic: str | None) -> None:
     st.session_state["pending_explain"] = True
 
 
+def _set_hero_key(k: str) -> None:
+    st.session_state["hero_select_label"] = HEROES.get(k, HEROES["normal"])["label"]
+
+
+def _use_neat_as_notes(text: str) -> None:
+    st.session_state["notes_input"] = text
+    st.session_state.pop("last_uploaded_content", None)
+    st.session_state["neat_notes_applied_msg"] = True
+
+
+def _clear_photo_tool(kind: str) -> None:
+    if kind == "notes":
+        st.session_state["pn_uploader_ver"] = st.session_state.get("pn_uploader_ver", 0) + 1
+        st.session_state["photo_notes_cam_chk"] = False
+        st.session_state["notes_ocr_edit"] = ""
+        st.session_state["notes_ocr_job"] = None
+        st.session_state.pop("neat_notes_md", None)
+        st.session_state.pop("neat_notes_speech", None)
+    else:
+        st.session_state["pq_uploader_ver"] = st.session_state.get("pq_uploader_ver", 0) + 1
+        st.session_state["photo_q_cam_chk"] = False
+        st.session_state["photo_q_edit"] = ""
+        st.session_state["photo_q_job"] = None
+        st.session_state.pop("photo_q_solution", None)
+        st.session_state.pop("photo_q_speech", None)
+
+
+def _get_photo_input_bytes(upload_key: str, cam_chk_key: str, cam_key: str, label: str) -> tuple[bytes | None, str]:
+    """Render gallery upload + optional camera toggle (camera only mounts when enabled)."""
+    uploaded = st.file_uploader(label, type=["jpg", "jpeg", "png", "webp", "bmp"], key=upload_key)
+    photo_bytes = uploaded.getvalue() if uploaded is not None else None
+    use_cam = st.checkbox("📷 Or take a photo with your camera", key=cam_chk_key)
+    if use_cam:
+        cam = st.camera_input("Snap a clear, flat, well-lit photo", key=cam_key)
+        if cam is not None:
+            photo_bytes = cam.getvalue()
+    return photo_bytes, (uploaded.name if uploaded is not None else "")
+
+
 def _on_topic_mic() -> None:
     rec = st.session_state.get("topic_mic")
     if not rec:
@@ -1163,10 +1209,27 @@ with st.sidebar:
         help="When ON, the AI automatically speaks its answer out loud every time you ask a question or doubt.",
     )
 
-    with st.expander("💡 How free voice works"):
+    st.divider()
+    st.markdown("### 🦸 Hero Teacher Mode")
+    hero_choice_label = st.selectbox(
+        "Choose who teaches you",
+        [HEROES[k]["label"] for k in HERO_ORDER],
+        key="hero_select_label",
+        help="Each hero teaches in their own style, with their own voice tone, catchphrases, and animated character!",
+    )
+    hero_key = hero_key_from_label(hero_choice_label)
+    cur_hero = get_hero(hero_key)
+    st.markdown(hero_stage_card_html(hero_key), unsafe_allow_html=True)
+    render_voice_preview(hero_key, rate=speech_rate, label=f"🎙️ Hear {cur_hero['name']}'s voice")
+    st.caption("Applies to Class Tutor, Doubts, Ask AI & Photo tools. Choose **Normal Teacher** for classic style.")
+
+    with st.expander("💡 How free voice & Hero voices work"):
         st.markdown(
             "Voice narration uses **your browser's built-in speech voices** — 100% free and unlimited!\n\n"
-            "You can pick different voices (including Hindi / Indian English) from the voice dropdown next to the Play button."
+            "Each Hero changes **pitch, speed, volume, voice choice and personality words** together (Hulk = deep, loud, fast & angry; "
+            "Thor = deep, slow, booming; Spider-Man = bright & energetic).\n\n"
+            "*Honest note:* browsers cannot clone real movie actors' voices — Hero voices are stylized character tones. "
+            "On mobile, tap **Speak** once if the browser blocks autoplay."
         )
 
     st.markdown(
@@ -1189,11 +1252,27 @@ st.markdown(
     '<div class="hero-credit">Made by <span>Mohammed Ali Huda</span> • Bihar</div>'
     '<div class="hero-badge"><span class="hero-dot"></span> 100% Free • No API Key Needed</div>'
     '<div class="hero-title">Study smarter, not harder.</div>'
-    '<p class="hero-sub">Transform your notes into rich summaries, interactive quizzes, '
-    '3D flashcards, and a class-wise voice tutor — free online AI, no key or sign-up required.</p>'
+    '<p class="hero-sub">Learn with 6 Hero teachers, scan handwritten photos into neat notes, solve question photos '
+    'step-by-step, and flip 3D flashcards — free online AI, no key or sign-up required.</p>'
     '</div>',
     unsafe_allow_html=True,
 )
+
+# Quick Hero Switcher (no need to open the sidebar on phones)
+hq_cols = st.columns(7)
+for _col, _hk in zip(hq_cols, HERO_ORDER):
+    _hh = HEROES[_hk]
+    _lbl = f"{_hh['emoji']} {_hh['name']}" if _hk != "normal" else "🎓 Normal"
+    with _col:
+        st.button(
+            _lbl,
+            key=f"hero_quick_{_hk}",
+            type="primary" if hero_key == _hk else "secondary",
+            use_container_width=True,
+            on_click=_set_hero_key,
+            args=(_hk,),
+        )
+st.markdown(hero_stage_card_html(hero_key), unsafe_allow_html=True)
 
 # ---------------------------------------------------------------------------
 # Input area
@@ -1263,6 +1342,7 @@ if generate:
                     api_key=api_key,
                     model=model,
                     provider=provider,
+                    hero_key=hero_key,
                 )
                 clear_study_state()
                 st.session_state["summary"] = pack
@@ -1281,6 +1361,138 @@ tab_summary, tab_tutor, tab_quiz, tab_cards, tab_chat = st.tabs(
 
 # --- Summary ---
 with tab_summary:
+    # Photo -> Perfect Neat Notes Studio
+    with st.container(border=True, key="glass_photo_notes"):
+        st.markdown("#### 📸 Handwritten Notes Photo → Perfect Neat Notes")
+        st.markdown(
+            '<div class="sec-sub">Upload or snap a photo of messy handwritten notes → read privately on your device → '
+            'AI turns them into clean, well-organized notes <b>better than the original</b>.</div>',
+            unsafe_allow_html=True,
+        )
+        pn_ver = st.session_state.get("pn_uploader_ver", 0)
+        st.session_state.setdefault("notes_ocr_edit", "")
+        p_col1, p_col2 = st.columns([1, 2])
+        with p_col1:
+            photo_bytes, photo_name = _get_photo_input_bytes(
+                f"photo_notes_upload_{pn_ver}",
+                "photo_notes_cam_chk",
+                "photo_notes_cam",
+                "📤 Upload handwritten notes photo",
+            )
+            if photo_bytes:
+                st.image(photo_bytes, caption=photo_name or "Your photo", use_container_width=True)
+            else:
+                st.caption("💡 **Tips for best reading:** hold phone straight above the page, use bright light, avoid shadows, one page per photo.")
+
+        with p_col2:
+            if photo_bytes:
+                ocr_status, ocr_text, ocr_job = get_photo_ocr_text(photo_bytes, slot="notes")
+                if ocr_status == "reading":
+                    st.info("📸 Reading your photo inside your browser... (watch the bar above — first use downloads the free reader)")
+                elif ocr_status == "error":
+                    st.warning(f"Automatic reading had trouble: {ocr_text}. You can still type the notes in the box below and click Make Neat Notes!")
+                elif ocr_status == "done":
+                    if st.session_state.get("notes_ocr_job") != ocr_job:
+                        st.session_state["notes_ocr_job"] = ocr_job
+                        st.session_state["notes_ocr_edit"] = ocr_text
+                    if len(ocr_text.split()) < 3:
+                        st.warning("Very few words were read from this photo. Try a sharper, brighter close-up — or type/fix the words below.")
+                    else:
+                        st.success("✅ Text extracted! Check the box below and fix any misread handwriting words if needed.")
+
+            st.text_area(
+                "📝 Extracted text (edit any misread words before AI runs)",
+                key="notes_ocr_edit",
+                height=185,
+                placeholder="Text from your photo appears here automatically — or you can type rough notes directly here!",
+            )
+
+        n_btn1, n_btn2 = st.columns([3, 1])
+        with n_btn1:
+            make_neat_clicked = st.button(
+                "✨ Make Perfect Neat Notes",
+                type="primary",
+                use_container_width=True,
+                key="btn_make_neat",
+            )
+        with n_btn2:
+            st.button(
+                "🧹 Clear",
+                use_container_width=True,
+                key="btn_clear_photo_notes",
+                on_click=_clear_photo_tool,
+                args=("notes",),
+            )
+
+        if make_neat_clicked:
+            rough_txt = st.session_state.get("notes_ocr_edit", "").strip()
+            if not rough_txt:
+                st.warning("Upload a photo first (or type your rough notes in the box above).")
+            elif not api_key:
+                st.error("Switch AI Provider to Free Instant AI in the sidebar (or paste your API key).")
+            else:
+                n_spin = (
+                    "Creating your perfect neat notes (free AI auto-spaces & retries — click once and wait ~20–90s)..."
+                    if provider == "free"
+                    else "Creating neat, organized notes..."
+                )
+                with st.spinner(n_spin):
+                    try:
+                        neat_md = make_neat_notes(
+                            rough_txt,
+                            grade=grade,
+                            api_key=api_key,
+                            model=model,
+                            provider=provider,
+                            hero_key=hero_key,
+                        )
+                        st.session_state["neat_notes_md"] = neat_md
+                        st.session_state["neat_notes_hero"] = hero_key
+                        nsid = "neat_" + hashlib.md5(neat_md.encode()).hexdigest()[:14]
+                        st.session_state["neat_notes_speech"] = (nsid, _clean_for_speech(neat_md), hero_key)
+                    except Exception as e:
+                        show_ai_error(str(e))
+
+        if st.session_state.pop("neat_notes_applied_msg", False):
+            st.success("✅ Neat notes copied into your **Your study notes** box at the top — scroll up and click **Generate study pack** to get Quiz & Flashcards from them!")
+
+        n_md = st.session_state.get("neat_notes_md")
+        if n_md:
+            st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+            n_hk = st.session_state.get("neat_notes_hero", hero_key)
+            if st.session_state.get("neat_notes_speech"):
+                _nsid, _nstxt, _ = st.session_state["neat_notes_speech"]
+                render_hero_stage(
+                    n_hk,
+                    _nstxt,
+                    caption=f"{get_hero(n_hk)['name']} turned rough notes into neat study notes!",
+                    speech_id=_nsid,
+                    auto_speak=auto_voice,
+                    rate=speech_rate,
+                    compact=True,
+                )
+            with st.container(border=True):
+                st.markdown(n_md)
+            n_dl1, n_dl2 = st.columns(2)
+            with n_dl1:
+                st.download_button(
+                    "⬇️ Download neat notes (.md)",
+                    data=n_md,
+                    file_name="perfect_neat_notes.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                )
+            with n_dl2:
+                st.button(
+                    "📥 Use as Study Notes (Quiz & Cards)",
+                    on_click=_use_neat_as_notes,
+                    args=(n_md,),
+                    use_container_width=True,
+                )
+
+    st.divider()
+    st.markdown("### 📝 Study Pack Summary")
+
     if not summary:
         render_empty("📝", "Your summary will appear here", "Paste or upload your notes above, then click Generate study pack.")
     else:
@@ -1297,7 +1509,15 @@ with tab_summary:
             + ". Important terms: "
             + ". ".join(f"{t['term']}: {t['definition']}" for t in summary.get("terms", []))
         )
-        render_voice_player(full_summary_speech, "summary_voice", rate=speech_rate, compact=True, label="🔊 Read summary aloud")
+        render_voice_player(
+            full_summary_speech,
+            "summary_voice",
+            rate=speech_rate * cur_hero["voice"]["rate"],
+            compact=True,
+            label=f"🔊 Hear summary in {cur_hero['name']}'s voice",
+            pitch=cur_hero["voice"]["pitch"],
+            volume=cur_hero["voice"]["volume"],
+        )
 
         if summary.get("key_points"):
             st.markdown('<div class="sec-title">✦ Key points</div>', unsafe_allow_html=True)
@@ -1393,6 +1613,7 @@ with tab_tutor:
                         api_key=api_key,
                         model=model,
                         provider=provider,
+                        hero_key=hero_key,
                     )
                     st.session_state["tutor_pack"] = pack_new
                     st.session_state["doubt_history"] = []
@@ -1426,6 +1647,7 @@ with tab_tutor:
                         api_key=api_key,
                         model=model,
                         provider=provider,
+                        hero_key=hero_key,
                     )
                     d_hist.append({"role": "assistant", "content": reply})
                     st.session_state.pop("doubt_error", None)
@@ -1436,14 +1658,13 @@ with tab_tutor:
 
     pack = st.session_state.get("tutor_pack")
     if not pack:
-        render_empty("🎓", "Ready for your personalized lesson", f"Class is set to {grade}. Type or speak any topic above to get a lesson made just for your class.")
+        render_empty("🎓", f"Ready for your lesson with {cur_hero['name']}", f"Class is set to {grade}. Type or speak any topic above to get a lesson taught by {cur_hero['name']}.")
     else:
+        pack_hk = pack.get("hero_key", hero_key)
+        pack_hero = get_hero(pack_hk)
         with st.container(border=True, key="glass_tutor_lesson"):
-            st.markdown(f'<span class="tutor-grade-tag">🎓 Tailored for {html.escape(pack["grade"])}</span>', unsafe_allow_html=True)
+            st.markdown(f'<span class="tutor-grade-tag">{pack_hero["emoji"]} {html.escape(pack_hero["name"])} teaching style • 🎓 {html.escape(pack["grade"])}</span>', unsafe_allow_html=True)
             st.markdown(f"### {html.escape(pack['title'])}")
-            if auto_voice and st.session_state.get("tutor_auto_speech"):
-                _sid, _txt = st.session_state["tutor_auto_speech"]
-                render_auto_speaker(_txt, _sid, rate=speech_rate)
             st.markdown(pack["explanation"])
             if pack.get("key_takeaways"):
                 st.markdown('<div class="sec-title" style="font-size:1.1rem; margin-top:12px;">✦ Quick recap</div>', unsafe_allow_html=True)
@@ -1455,13 +1676,19 @@ with tab_tutor:
 
         st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
         with st.container(border=True, key="glass_tutor_voice"):
-            st.markdown("#### 🔊 Listen to this lesson (Free AI Voice)")
-            st.caption("Uses your browser's built-in voices — 100% free, unlimited, reads the lesson and asks you the check question!")
-            spoken_lesson = (
+            spoken_lesson = _clean_for_speech(
                 pack["explanation"]
                 + f". Now a quick question for you: {pack['check_question']}. Take your time, and tell me your answer or any doubt you have."
             )
-            render_voice_player(spoken_lesson, "lesson_voice", rate=speech_rate, compact=False, label="▶ Play lesson with voice")
+            lsid = "lesson_" + hashlib.md5((pack["title"] + pack["explanation"]).encode()).hexdigest()[:14]
+            render_hero_stage(
+                pack_hk,
+                spoken_lesson,
+                caption=f"{pack_hero['name']}: {pack['title']}",
+                speech_id=lsid,
+                auto_speak=auto_voice,
+                rate=speech_rate,
+            )
 
         with st.container(border=True, key="glass_tutor_doubts"):
             st.markdown("#### 🙋 Check & clear your doubts")
@@ -1479,14 +1706,29 @@ with tab_tutor:
                 with st.chat_message(msg["role"]):
                     st.markdown(msg["content"])
                     if msg["role"] == "assistant":
-                        render_voice_player(msg["content"], f"doubt_voice_{idx}", rate=speech_rate, compact=True)
+                        render_voice_player(
+                            msg["content"],
+                            f"doubt_voice_{idx}",
+                            rate=speech_rate,
+                            compact=True,
+                            pitch=cur_hero["voice"]["pitch"],
+                            volume=cur_hero["voice"]["volume"],
+                        )
 
             if st.session_state.get("doubt_error"):
                 show_ai_error(st.session_state.pop("doubt_error"))
 
-            if auto_voice and st.session_state.get("doubt_auto_speech"):
+            if st.session_state.get("doubt_auto_speech"):
                 _dsid, _dtxt = st.session_state["doubt_auto_speech"]
-                render_auto_speaker(_dtxt, _dsid, rate=speech_rate)
+                render_hero_stage(
+                    hero_key,
+                    _clean_for_speech(_dtxt),
+                    caption=f"{cur_hero['name']} is answering your doubt!",
+                    speech_id=_dsid,
+                    auto_speak=auto_voice,
+                    rate=speech_rate,
+                    compact=True,
+                )
 
             render_browser_mic("Why does it happen?", "doubt_browser_mic", label="🎙️ Speak your doubt (Free — no key needed)", auto_submit=True)
 
@@ -1589,27 +1831,168 @@ with tab_cards:
 
 # --- Ask AI ---
 with tab_chat:
-    st.markdown('<div class="sec-title">💬 Ask your AI tutor</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sec-sub">Online AI tutor — answers questions about your notes AND any general study question (notes optional).</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="sec-title">💬 Ask AI — with {html.escape(cur_hero["name"])}</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="sec-sub">Upload a question photo for a step-by-step {html.escape(cur_hero["name"])} solution — or chat by text/voice about any topic.</div>',
+        unsafe_allow_html=True,
+    )
+
+    # Photo -> Solve Question in Hero Style
+    with st.container(border=True, key="glass_photo_solver"):
+        st.markdown("#### 📸 Question / Exercise Photo → Step-by-Step Hero Solution")
+        st.markdown(
+            f'<div class="sec-sub">Snap any math, science, grammar, or exam question → read on your device → '
+            f'<b>{html.escape(cur_hero["name"])}</b> solves it step-by-step in their own style and voice!</div>',
+            unsafe_allow_html=True,
+        )
+        pq_ver = st.session_state.get("pq_uploader_ver", 0)
+        st.session_state.setdefault("photo_q_edit", "")
+        q_col1, q_col2 = st.columns([1, 2])
+        with q_col1:
+            q_photo_bytes, q_photo_name = _get_photo_input_bytes(
+                f"photo_q_upload_{pq_ver}",
+                "photo_q_cam_chk",
+                "photo_q_cam",
+                "📤 Upload question / exercise photo",
+            )
+            if q_photo_bytes:
+                st.image(q_photo_bytes, caption=q_photo_name or "Your question", use_container_width=True)
+            else:
+                st.caption("📐 Works for math equations, word problems, science numericals, English questions, and more.")
+
+        with q_col2:
+            if q_photo_bytes:
+                q_status, q_ocr_text, q_job = get_photo_ocr_text(q_photo_bytes, slot="question")
+                if q_status == "reading":
+                    st.info("📸 Reading your question photo on your device... (watch progress above)")
+                elif q_status == "error":
+                    st.warning(f"Automatic reading had trouble: {q_ocr_text}. Please type the question below and click Solve!")
+                elif q_status == "done":
+                    if st.session_state.get("photo_q_job") != q_job:
+                        st.session_state["photo_q_job"] = q_job
+                        st.session_state["photo_q_edit"] = q_ocr_text
+                    if len(q_ocr_text.strip()) < 2:
+                        st.warning("Couldn't read clear characters — try a sharper, well-lit close-up or type the question below.")
+                    else:
+                        st.success("✅ Question read! Check symbols/numbers below and fix any slip before solving.")
+
+            st.text_area(
+                "📝 Question text (check numbers & symbols here)",
+                key="photo_q_edit",
+                height=150,
+                placeholder="Question from your photo appears here — or type/paste any question directly...",
+            )
+
+        q_btn1, q_btn2 = st.columns([3, 1])
+        with q_btn1:
+            solve_photo_clicked = st.button(
+                f"{cur_hero['emoji']} Solve with {cur_hero['name']}",
+                type="primary",
+                use_container_width=True,
+                key="btn_solve_photo",
+            )
+        with q_btn2:
+            st.button(
+                "🧹 Clear",
+                use_container_width=True,
+                key="btn_clear_photo_q",
+                on_click=_clear_photo_tool,
+                args=("question",),
+            )
+
+        if solve_photo_clicked:
+            q_txt = st.session_state.get("photo_q_edit", "").strip()
+            if not q_txt:
+                st.warning("Upload a question photo (or type the question above) first.")
+            elif not api_key:
+                st.error("Switch AI Provider to Free Instant AI in the sidebar (or paste your API key).")
+            else:
+                s_spin = (
+                    f"{cur_hero['name']} is working out the solution (free AI auto-spaces & retries — click once and wait ~20–90s)..."
+                    if provider == "free"
+                    else f"{cur_hero['name']} is solving step by step..."
+                )
+                with st.spinner(s_spin):
+                    try:
+                        sol_md = solve_question_text(
+                            q_txt,
+                            grade=grade,
+                            api_key=api_key,
+                            model=model,
+                            provider=provider,
+                            hero_key=hero_key,
+                        )
+                        st.session_state["photo_q_solution"] = sol_md
+                        st.session_state["photo_q_hero"] = hero_key
+                        psid = "psol_" + hashlib.md5(sol_md.encode()).hexdigest()[:14]
+                        st.session_state["photo_q_speech"] = (psid, _clean_for_speech(sol_md), hero_key)
+                    except Exception as e:
+                        show_ai_error(str(e))
+
+        sol_md = st.session_state.get("photo_q_solution")
+        if sol_md:
+            st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+            sol_hk = st.session_state.get("photo_q_hero", hero_key)
+            sol_hero = get_hero(sol_hk)
+            if st.session_state.get("photo_q_speech"):
+                _psid, _pstxt, _ = st.session_state["photo_q_speech"]
+                render_hero_stage(
+                    sol_hk,
+                    _pstxt,
+                    caption=f"{sol_hero['name']} solved it! Click Speak to hear the full step-by-step explanation.",
+                    speech_id=_psid,
+                    auto_speak=auto_voice,
+                    rate=speech_rate,
+                )
+            with st.container(border=True):
+                st.markdown(sol_md)
+            st.download_button(
+                "⬇️ Download solution (.md)",
+                data=sol_md,
+                file_name="hero_solution.md",
+                mime="text/markdown",
+            )
+
+    st.divider()
+    st.markdown(f"#### 💬 Chat with {html.escape(cur_hero['name'])}")
     if not api_key:
         render_empty("🔑", "API key needed", "Add your API key in the sidebar to chat with your AI tutor.")
     else:
         history = st.session_state.setdefault("chat_history", [])
-        if auto_voice and st.session_state.get("chat_auto_speech"):
-            _csid, _ctxt = st.session_state["chat_auto_speech"]
-            render_auto_speaker(_ctxt, _csid, rate=speech_rate)
-        for msg in history:
+        for idx, msg in enumerate(history):
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
+                if msg["role"] == "assistant":
+                    render_voice_player(
+                        msg["content"],
+                        f"chat_voice_{idx}",
+                        rate=speech_rate,
+                        compact=True,
+                        pitch=cur_hero["voice"]["pitch"],
+                        volume=cur_hero["voice"]["volume"],
+                    )
 
-        question = st.chat_input("Ask any study question (about your notes or any topic)...")
+        if st.session_state.get("chat_auto_speech"):
+            _csid, _ctxt, *_ = st.session_state["chat_auto_speech"]
+            render_hero_stage(
+                hero_key,
+                _clean_for_speech(_ctxt),
+                caption=f"{cur_hero['name']} is speaking!",
+                speech_id=_csid,
+                auto_speak=auto_voice,
+                rate=speech_rate,
+                compact=True,
+            )
+
+        question = st.chat_input(f"Ask {cur_hero['name']} any study question...")
         if question:
             notes = st.session_state.get("notes_input", "")
             history.append({"role": "user", "content": question})
             with st.chat_message("user"):
                 st.markdown(question)
             with st.chat_message("assistant"):
-                with st.spinner("Thinking..." if provider != "free" else "Thinking (free AI may take 15–60s if busy — please wait)..."):
+                think_lbl = f"{cur_hero['name']} is thinking... " + (cur_hero["thinking"][0] if cur_hero["thinking"] else "")
+                with st.spinner(think_lbl if provider != "free" else think_lbl + " (free AI ~20–90s, click once)"):
                     try:
                         answer = ask_question(
                             notes,
@@ -1618,11 +2001,13 @@ with tab_chat:
                             api_key=api_key,
                             model=model,
                             provider=provider,
+                            hero_key=hero_key,
                         )
                         st.markdown(answer)
                         history.append({"role": "assistant", "content": answer})
                         csid = "chat_" + hashlib.md5((str(len(history)) + answer).encode()).hexdigest()[:14]
-                        st.session_state["chat_auto_speech"] = (csid, answer)
+                        st.session_state["chat_auto_speech"] = (csid, answer, hero_key)
+                        st.rerun()
                     except Exception as e:
                         show_ai_error(str(e))
                         history.pop()

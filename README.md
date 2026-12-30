@@ -3,14 +3,26 @@
 A beginner-friendly **Streamlit** study app with a **Modern Dark Glass** interface that turns your notes into summaries, quizzes, 3D flip flashcards, and a **class-wise voice tutor** — using **free online AI** (no paid OpenAI billing required).
 
 ## Features
-- **📝 Summary** — overview, key points, important terms, read-aloud button, and `.md` download.
-- **🎓 Class Tutor** — explain any topic tailored to a specific class/grade (Class 1–12, College, or custom like `Class 10 CBSE`), using your notes for context.
-  - **Voice input:** speak your topic or your doubt into the microphone (transcribed online for free via Gemini or Groq Whisper).
-  - **Voice output (100% free):** read lessons and answers aloud using your browser's built-in speech voices (including Indian English / Hindi voices), with voice picker and speed control.
-  - **Doubt check at the end:** the tutor asks a check question and invites doubts, checks your answer, and keeps helping until you're clear.
+- **🦸 Hero Teacher Mode (6 distinct teaching styles + Normal Teacher)** — pick Hulk, Iron Man, Thor, Captain America, Spider-Man, Doctor Strange, or Normal Teacher from the sidebar or the quick-switcher buttons:
+  - **Hulk (Angry Rage):** short punchy sentences, angry at the problem (never at you!), power-chant memory hooks, deep/loud/fast voice, rage-shake + green/red flames.
+  - **Iron Man (Genius Tech):** witty JARVIS quips, tech/rocket/gadget analogies, Stark shortcuts, confident voice, pulsing arc reactor + hologram HUD rings.
+  - **Thor (God of Thunder):** booming epic warrior speech, storm/battle analogies, deep slow voice, lightning bolts.
+  - **Captain America (Star Coach):** warm, disciplined coach, step-by-step drills, steady voice, shield + starlight.
+  - **Spider-Man (Friendly Buddy):** funny relatable school-buddy jokes, bright energetic voice, web-swinging + comic speech burst.
+  - **Doctor Strange (Mystic Master):** calm mystical master, hidden-pattern & multiverse metaphors, deep calm voice, rotating golden magic circles.
+  - **Waifu-style live animated Hero Stage:** original pure-SVG animated characters (breathe, blink, react) with **lip-sync mouth animation while speaking**, live word-highlighted speech bubble, and hero-specific voice pitch/rate/volume. Zero external image links, zero copyright art.
+  - *Honest voice note:* browser `speechSynthesis` cannot clone real movie actors' voices or literally scream — Hero voices combine pitch, speed, volume, voice selection, and character catchphrases.
+- **📸 Handwritten Notes Photo → Perfect Neat Notes** (in **Summary** tab):
+  - Upload from gallery **or** take a photo with camera → read **privately inside the visitor's own browser** using **Tesseract.js (WebAssembly)** — no API key, no OCR server, no shared OCR quota, unlimited use.
+  - Editable extracted-text box lets students fix any handwriting misreads side-by-side with the photo preview before AI runs.
+  - AI cleans OCR slips (e.g. `6H20` → `H₂O`) and produces a polished title, Big Idea overview, structured headings/bullets, key-terms table, formulas, and exam tips — plus download as `.md` and one-click copy into study notes for quizzes/flashcards.
+- **📸 Question / Exercise Photo → Step-by-Step Hero Solution** (in **Ask AI** tab):
+  - Upload a photo of any math/science/exam exercise → verify/correct the extracted question → AI solves step-by-step with the final answer, verification, and common-mistake tips **in your chosen Hero's style and voice**.
+- **📝 Summary** — overview, key points, important terms, hero-voice read-aloud button, and `.md` download.
+- **🎓 Class Tutor** — explain any topic tailored to a specific class/grade (Class 1–12, College, or custom like `Class 10 CBSE`) in your Hero's teaching style, with lip-synced animated Hero voice output and doubt-solving by text or mic.
 - **❓ Quiz** — interactive multiple-choice quiz with instant feedback and score tracking.
 - **🃏 3D Flashcards** — pure-CSS 3D flip cards (no page reload).
-- **💬 Ask AI** — chat with your notes or ask any general study question (notes optional).
+- **💬 Ask AI** — photo question solver + chat with your notes or any general study question (notes optional) in Hero style.
 
 ## Supported AI Providers (all online / cloud)
 | Provider | Cost / Sign-up | What you get |
@@ -64,12 +76,15 @@ Open **http://localhost:8501** in **Chrome or Edge** (best microphone + voice su
 ## Project Structure
 ```text
 .
-├── app.py            # Streamlit UI, Dark Glass theme, 3D cards, free browser voice player
-├── providers.py      # Unified online AI client (Gemini, Groq, OpenAI) + speech-to-text
-├── ai.py             # Study pack generation (summary, quiz, flashcards) + Ask AI chat
-├── tutor.py          # Class-wise tutor explanations and interactive doubt-solving
+├── app.py                # Streamlit UI, Dark Glass theme, 3D cards, Hero selectors & photo studios
+├── heroes.py             # 6 Hero personas + Normal Teacher: teaching styles, catchphrases, voice profiles
+├── hero_avatars.py       # Original animated SVG heroes + lip-synced speaking Hero Stage
+├── ocr_reader.py         # Pillow preprocessing + self-contained Tesseract.js browser OCR component
+├── providers.py          # Unified online AI client (Free Instant AI, Gemini, Groq, OpenAI) + speech-to-text
+├── ai.py                 # Study packs, Ask AI, make_neat_notes, solve_question_text
+├── tutor.py              # Class-wise tutor explanations and interactive doubt-solving (Hero-aware)
 ├── .streamlit/
-│   └── config.toml   # Dark theme configuration
+│   └── config.toml       # Dark theme configuration
 ├── requirements.txt
 ├── .env.example
 └── README.md
